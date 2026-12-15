@@ -43,9 +43,17 @@ export const ChatBot: React.FC = () => {
       const res = await sendChatMessage(chatHistory);
       
       setMessages(prev => [...prev, { role: 'model', parts: [{ text: res.text }] }]);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Chat error:', error);
-      setMessages(prev => [...prev, { role: 'model', parts: [{ text: "fr fr the devs are broke and using a free API key  so we hit a limit. Try again in a bit bro!" }] }]);
+      const isAuthErr = typeof error?.message === 'string' && error.message.toLowerCase().includes('log in');
+      setMessages(prev => [...prev, {
+        role: 'model',
+        parts: [{
+          text: isAuthErr
+            ? 'Yo, you gotta log in first before chatting with me! Head to the Log in button at the top.'
+            : 'fr fr the devs are broke and using a free API key so we hit a limit. Try again in a bit bro!',
+        }],
+      }]);
     } finally {
       setIsLoading(false);
     }
@@ -64,7 +72,7 @@ export const ChatBot: React.FC = () => {
       parts.push(
         <Link 
           key={match.index} 
-          to={`/recipes/${match[1]}`} 
+          to={`/recipes/${encodeURIComponent(match[1].trim())}`} 
           className="chatbot-recipe-btn"
           onClick={() => setIsOpen(false)}
         >

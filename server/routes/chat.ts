@@ -2,14 +2,33 @@ import { Router } from 'express';
 import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai';
 import { z } from 'zod';
 import { matchRecipes } from '../matching.js';
+import { requireAuth } from '../middleware/auth.js';
+import { createRateLimiter } from '../utils/rateLimiter.js';
+import { sanitizeText } from '../config/security.js';
 
 export const chatRouter = Router();
 
+const chatLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 20,
+  keyPrefix: 'chat',
+  message: 'Too many chat messages. Please slow down.',
+});
+
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 const chatSchema = z.object({
-  messages: z.array(z.object({
-    role: z.enum(['user', 'model']),
-    parts: z.array(z.object({ text: z.string() })),
-  })).min(1),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'model']),
+        parts: z
+          .array(z.object({ text: z.string().trim().min(1).max(1000) }))
+          .min(1)
+          .max(4),
+      })
+    )
+    .min(1)
+    .max(20),
 });
 
 const SYSTEM_PROMPT = `You are CookAI's helpful culinary assistant chatbot. You live on the CookAI website.
@@ -25,74 +44,76 @@ IMPORTANT: When suggesting recipes, you MUST provide a clickable button to the r
 [RECIPE:recipe-id|Recipe Title]
 For example: "Try this [RECIPE:garlic-tomato-pasta|Garlic Tomato Pasta] fr fr!"`;
 
-chatRouter.post('/', async (req, res) => {
+chatRouter.post('/', requireAuth, chatLimiter, async (req, res) => {
   try {
     const parsed = chatSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid messages format' });
+      return res.status(400).json({ error: 'Invalid messages format.' });
     }
 
     if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'Gemini API key not configured' });
+      return res.status(503).json({ error: 'Chat service is currently unavailable.' });
     }
 
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ 
-        model: 'gemini-2.5-flash',
-        systemInstruction: SYSTEM_PROMPT,
-        tools: [{
-          functionDeclarations: [{
-            name: 'match_recipes',
-            description: 'Search the CookAI database for recipes matching the ingredients the user has.',
-            parameters: {
-              type: SchemaType.OBJECT,
-              properties: {
-                ingredients: {
-                  type: SchemaType.ARRAY,
-                  items: { type: SchemaType.STRING },
-                  description: 'A list of ingredients the user has available.'
-                }
+    const model = genAI.getGenerativeModel({
+      model: 'gemini-2.5-flash',
+      systemInstruction: SYSTEM_PROMPT,
+      tools: [
+        {
+          functionDeclarations: [
+            {
+              name: 'match_recipes',
+              description: 'Search the CookAI database for recipes matching the ingredients the user has.',
+              parameters: {
+                type: SchemaType.OBJECT,
+                properties: {
+                  ingredients: {
+                    type: SchemaType.ARRAY,
+                    items: { type: SchemaType.STRING },
+                    description: 'A list of ingredients the user has available.',
+                  },
+                },
+                required: ['ingredients'],
               },
-              required: ['ingredients']
-            }
-          }]
-        }]
+            },
+          ],
+        },
+      ],
     });
 
-    const messages = parsed.data.messages;
-    
-    // We start a chat with the history (excluding the very last message which is the current prompt)
-    let history = messages.slice(0, -1).map((m: any) => ({
-        role: m.role,
-        parts: m.parts
+    const sanitizedMessages = parsed.data.messages.map((m) => ({
+      role: m.role,
+      parts: m.parts.map((p) => ({ text: sanitizeText(p.text) })),
     }));
 
-    // Gemini requires chat history to begin with a 'user' message
+    let history = sanitizedMessages.slice(0, -1);
     while (history.length > 0 && history[0].role !== 'user') {
-        history.shift();
+      history.shift();
     }
 
-    const currentMessage = messages[messages.length - 1].parts[0].text;
-
+    const currentMessage = sanitizedMessages[sanitizedMessages.length - 1].parts[0].text;
     const chat = model.startChat({ history });
     let result = await chat.sendMessage(currentMessage);
-    
-    // Gemini might decide to call the tool multiple times, or fallback. We handle up to 3 calls.
+
     for (let i = 0; i < 3; i++) {
       const functionCalls = result.response.functionCalls();
       if (!functionCalls || functionCalls.length === 0) break;
-      
+
       const call = functionCalls[0];
       if (call.name === 'match_recipes') {
-        const ingredients = (call.args as any).ingredients || [];
-        const matches = matchRecipes({ ingredients, equipment: [] });
-        
-        result = await chat.sendMessage([{
-          functionResponse: {
-            name: 'match_recipes',
-            response: { recipes: matches.recipes.slice(0, 3) } // only send top 3 to save tokens
-          }
-        }]);
+        const rawIngredients = Array.isArray((call.args as any)?.ingredients)
+          ? (call.args as any).ingredients.filter((item: unknown): item is string => typeof item === 'string').slice(0, 30)
+          : [];
+        const matches = matchRecipes({ ingredients: rawIngredients, equipment: [] });
+
+        result = await chat.sendMessage([
+          {
+            functionResponse: {
+              name: 'match_recipes',
+              response: { recipes: matches.recipes.slice(0, 3) },
+            },
+          },
+        ]);
       } else {
         break;
       }
@@ -103,13 +124,15 @@ chatRouter.post('/', async (req, res) => {
       if (result.response.text) {
         text = result.response.text();
       }
-    } catch (e) {
-      // If it still returns a function call after 3 tries, .text() will throw
+    } catch {
+      // Fallback if model still returns a function call
     }
 
     res.json({ text });
   } catch (error) {
-    console.error('Chat error:', error);
-    res.status(500).json({ error: 'Failed to generate response' });
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('Chat error:', error);
+    }
+    res.status(500).json({ error: 'Failed to generate response.' });
   }
 });

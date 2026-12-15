@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { signup, verifyOtp, setPassword, login, resendOtp } from '../api';
+import { signup, verifyOtp, setPassword as setPasswordApi, login, resendOtp, forgotPassword, resetPassword } from '../api';
 
 export function SignupEmail({ onSuccess, onLoginClick }: { onSuccess: () => void, onLoginClick: () => void }) {
   const [email, setEmail] = useState('');
@@ -194,10 +194,7 @@ export function SetPassword({ email, setupToken, onSuccess }: { email: string, s
   );
 }
 
-// Rename api function locally to avoid clash
-import { setPassword as setPasswordApi } from '../api';
-
-export function Login({ onSuccess, onSignupClick }: { onSuccess: () => void, onSignupClick: () => void }) {
+export function Login({ onSuccess, onSignupClick, onForgotClick }: { onSuccess: () => void, onSignupClick: () => void, onForgotClick?: () => void }) {
   const [email, setEmail] = useState('');
   const [password, setPasswordState] = useState('');
   const [error, setError] = useState('');
@@ -254,8 +251,124 @@ export function Login({ onSuccess, onSignupClick }: { onSuccess: () => void, onS
             {loading ? 'Logging in...' : 'Log in'}
           </button>
         </form>
+        {onForgotClick && (
+          <p className="auth-footer" style={{ marginBottom: 4 }}>
+            <button type="button" onClick={onForgotClick} className="text-link">Forgot password?</button>
+          </p>
+        )}
         <p className="auth-footer">
           Don't have an account? <button type="button" onClick={onSignupClick} className="text-link">Sign up</button>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function ForgotPassword({ onBackToLogin }: { onBackToLogin: () => void }) {
+  const [email, setEmail] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await forgotPassword(email);
+      setMessage(res.message);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="auth-container fade-in">
+      <div className="auth-card">
+        <div className="screen-heading">
+          <h1>Reset your password</h1>
+          <p>Enter your email to receive a single-use reset link.</p>
+        </div>
+        {error && <div className="error-message">{error}</div>}
+        {message && <div className="alert-box" style={{ background: 'rgba(16,185,129,0.12)', color: '#065f46', padding: '12px', borderRadius: '8px', marginTop: '16px' }}>{message}</div>}
+        <form onSubmit={handleSubmit} className="form-stack" style={{ marginTop: 24 }}>
+          <div className="field">
+            <label htmlFor="forgot-email">Email address</label>
+            <input
+              id="forgot-email"
+              type="email"
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="text-input"
+              required
+            />
+          </div>
+          <button type="submit" className="primary-button full-button" style={{ marginTop: 8 }} disabled={loading}>
+            {loading ? 'Sending...' : 'Send reset link'}
+          </button>
+        </form>
+        <p className="auth-footer">
+          Remembered it? <button type="button" onClick={onBackToLogin} className="text-link">Back to log in</button>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function ResetPassword({ token, onSuccess, onBackToLogin }: { token: string, onSuccess: () => void, onBackToLogin: () => void }) {
+  const [password, setPassword] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    try {
+      const res = await resetPassword(token, password);
+      setMessage(res.message);
+      setTimeout(onSuccess, 1200);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="auth-container fade-in">
+      <div className="auth-card">
+        <div className="screen-heading">
+          <h1>Choose a new password</h1>
+          <p>Use at least 8 characters with letters and numbers.</p>
+        </div>
+        {error && <div className="error-message">{error}</div>}
+        {message && <div className="alert-box" style={{ background: 'rgba(16,185,129,0.12)', color: '#065f46', padding: '12px', borderRadius: '8px', marginTop: '16px' }}>{message}</div>}
+        <form onSubmit={handleSubmit} className="form-stack" style={{ marginTop: 24 }}>
+          <div className="field">
+            <label htmlFor="reset-password-input">New password</label>
+            <input
+              id="reset-password-input"
+              type="password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="text-input"
+              minLength={8}
+              required
+            />
+          </div>
+          <button type="submit" className="primary-button full-button" style={{ marginTop: 8 }} disabled={loading || !token}>
+            {loading ? 'Updating...' : 'Update password'}
+          </button>
+        </form>
+        <p className="auth-footer">
+          <button type="button" onClick={onBackToLogin} className="text-link">Back to log in</button>
         </p>
       </div>
     </div>

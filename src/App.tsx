@@ -14,13 +14,17 @@ const SignupEmail = lazy(() => import('./components/AuthScreens').then(module =>
 const VerifyOtp = lazy(() => import('./components/AuthScreens').then(module => ({ default: module.VerifyOtp })));
 const SetPassword = lazy(() => import('./components/AuthScreens').then(module => ({ default: module.SetPassword })));
 const Login = lazy(() => import('./components/AuthScreens').then(module => ({ default: module.Login })));
+const ForgotPassword = lazy(() => import('./components/AuthScreens').then(module => ({ default: module.ForgotPassword })));
+const ResetPassword = lazy(() => import('./components/AuthScreens').then(module => ({ default: module.ResetPassword })));
 const ChatBot = lazy(() => import('./components/ChatBot').then(module => ({ default: module.ChatBot })));
 import { ManualModal } from './components/ManualModal';
 
-import { checkAuth, logout } from './api';
+import { checkAuth, getProfile, logout } from './api';
 import { Scale, Leaf, Target, BicepsFlexed } from 'lucide-react';
 
-export type AppScreen = 'onboarding' | 'ingredients' | 'results' | 'detail' | 'signup-email' | 'verify-otp' | 'set-password' | 'login';
+export type AppScreen = 'onboarding' | 'ingredients' | 'results' | 'detail' | 'signup-email' | 'verify-otp' | 'set-password' | 'login' | 'forgot-password' | 'reset-password';
+
+const AUTH_SCREENS = new Set<AppScreen>(['signup-email', 'verify-otp', 'set-password', 'login', 'forgot-password', 'reset-password']);
 
 const GOAL_ICONS: Record<string, any> = {
   balanced:       Scale,
@@ -185,7 +189,7 @@ function GlobalHeader({
                 </button>
                 <div className="dropdown-menu">
                   <div className="dropdown-email">{user.email}</div>
-                  <button type="button" onClick={async () => { await logout(); window.location.reload(); }} className="dropdown-btn text-danger">Log out</button>
+                  <button type="button" onClick={async () => { localStorage.removeItem('cookai_profile'); localStorage.removeItem('cookai_ingredients'); await logout(); window.location.href = '/'; }} className="dropdown-btn text-danger">Log out</button>
                 </div>
               </div>
             ) : (
@@ -225,7 +229,7 @@ function GlobalHeader({
             {!authLoaded ? null : user ? (
               <>
                 <div className="mobile-nav-user">{user.email}</div>
-                <button type="button" onClick={async () => { setMobileMenuOpen(false); await logout(); window.location.reload(); }} className="mobile-nav-link text-danger" style={{ textAlign: 'left' }}>Log out</button>
+                <button type="button" onClick={async () => { setMobileMenuOpen(false); localStorage.removeItem('cookai_profile'); localStorage.removeItem('cookai_ingredients'); await logout(); window.location.href = '/'; }} className="mobile-nav-link text-danger" style={{ textAlign: 'left' }}>Log out</button>
               </>
             ) : (
               <Link to="/app?action=login" onClick={() => setMobileMenuOpen(false)} className="mobile-nav-link">Log in</Link>
@@ -238,7 +242,15 @@ function GlobalHeader({
 }
 
 /* ─── In-app flow ── */
-function AppFlow({ profile: initialProfile, onProfileChange }: { profile: Profile | null; onProfileChange: (profile: Profile) => void }) {
+function AppFlow({
+  profile: initialProfile,
+  onProfileChange,
+  authState,
+}: {
+  profile: Profile | null;
+  onProfileChange: (profile: Profile) => void;
+  authState: { loaded: boolean; user: any };
+}) {
   const navigate  = useNavigate();
   const location  = useLocation();
   const [screen, setScreen]               = useState<AppScreen>('onboarding');
@@ -251,18 +263,25 @@ function AppFlow({ profile: initialProfile, onProfileChange }: { profile: Profil
     } catch { return []; }
   });
   
-  const [signupEmailState, setSignupEmailState] = useState('');
+  const [signupEmailState] = useState('');
   const [setupTokenState, setSetupTokenState] = useState('');
+  const [resetTokenState, setResetTokenState] = useState('');
 
   useEffect(() => {
-    if (profile && screen === 'onboarding') setScreen('ingredients');
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    setProfile(initialProfile);
+    if (initialProfile && screen === 'onboarding') setScreen('ingredients');
+  }, [initialProfile]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (params.get('edit') === '1') setScreen('onboarding');
     else if (params.get('action') === 'login') setScreen('login');
     else if (params.get('action') === 'signup') setScreen('signup-email');
+    else if (params.get('action') === 'forgot-password') setScreen('forgot-password');
+    else if (params.get('action') === 'reset-password') {
+      setResetTokenState(params.get('token') ?? '');
+      setScreen('reset-password');
+    }
   }, [location.search]);
 
   const handleProfileSave = useCallback((p: Profile) => {
@@ -277,34 +296,50 @@ function AppFlow({ profile: initialProfile, onProfileChange }: { profile: Profil
     if (screen === 'detail')       setScreen('results');
     else if (screen === 'results') setScreen('ingredients');
     else if (screen === 'ingredients') setScreen('onboarding');
-    else if (['signup-email', 'login', 'verify-otp', 'set-password'].includes(screen)) setScreen(profile ? 'ingredients' : 'onboarding');
+    else if (AUTH_SCREENS.has(screen)) setScreen(authState.user ? (profile ? 'ingredients' : 'onboarding') : 'login');
     else navigate('/');
-  }, [screen, navigate, profile]);
+  }, [screen, navigate, profile, authState.user]);
+
+  if (!authState.loaded) {
+    return (
+      <div className="main-panel">
+        <div className="loading-spinner" />
+      </div>
+    );
+  }
+
+  // Enforce login on all private app screens.
+  const effectiveScreen: AppScreen = !authState.user && !AUTH_SCREENS.has(screen) ? 'login' : screen;
 
   return (
     <>
       <div className="main-panel">
         <Suspense fallback={<div className="loading-spinner" />}>
-          {screen === 'onboarding' && (
+          {effectiveScreen === 'onboarding' && (
             <Onboarding initialProfile={profile ?? undefined} onSave={handleProfileSave} onBack={profile ? handleBack : undefined} />
           )}
-          {screen === 'ingredients' && profile && (
+          {effectiveScreen === 'ingredients' && profile && (
             <IngredientInput profile={profile} initialIngredients={ingredients} onSearch={list => { setIngredients(list); setScreen('results'); }} />
           )}
-          {screen === 'results' && profile && (
+          {effectiveScreen === 'ingredients' && !profile && (
+            <Onboarding initialProfile={undefined} onSave={handleProfileSave} />
+          )}
+          {effectiveScreen === 'results' && profile && (
             <RecipeResults ingredients={ingredients} profile={profile} onSelectRecipe={id => { setSelectedId(id); setScreen('detail'); }} onBack={handleBack} onNewSearch={() => setScreen('ingredients')} />
           )}
-          {screen === 'detail' && selectedRecipeId && (
+          {effectiveScreen === 'detail' && selectedRecipeId && (
             <RecipeDetail recipeId={selectedRecipeId} onBack={handleBack} />
           )}
           
-          {screen === 'signup-email' && <SignupEmail onSuccess={() => { window.location.href = '/app'; }} onLoginClick={() => setScreen('login')} />}
-          {screen === 'verify-otp' && <VerifyOtp email={signupEmailState} onNext={(token) => { setSetupTokenState(token); setScreen('set-password'); }} />}
-          {screen === 'set-password' && <SetPassword email={signupEmailState} setupToken={setupTokenState} onSuccess={() => { window.location.href = '/app'; }} />}
-          {screen === 'login' && <Login onSuccess={() => { window.location.href = '/app'; }} onSignupClick={() => setScreen('signup-email')} />}
+          {effectiveScreen === 'signup-email' && <SignupEmail onSuccess={() => { window.location.href = '/app'; }} onLoginClick={() => setScreen('login')} />}
+          {effectiveScreen === 'verify-otp' && <VerifyOtp email={signupEmailState} onNext={(token) => { setSetupTokenState(token); setScreen('set-password'); }} />}
+          {effectiveScreen === 'set-password' && <SetPassword email={signupEmailState} setupToken={setupTokenState} onSuccess={() => { window.location.href = '/app'; }} />}
+          {effectiveScreen === 'login' && <Login onSuccess={() => { window.location.href = '/app'; }} onSignupClick={() => setScreen('signup-email')} onForgotClick={() => setScreen('forgot-password')} />}
+          {effectiveScreen === 'forgot-password' && <ForgotPassword onBackToLogin={() => setScreen('login')} />}
+          {effectiveScreen === 'reset-password' && <ResetPassword token={resetTokenState} onSuccess={() => setScreen('login')} onBackToLogin={() => setScreen('login')} />}
         </Suspense>
       </div>
-      <input type="hidden" id="__app_screen" value={screen} />
+      <input type="hidden" id="__app_screen" value={effectiveScreen} />
     </>
   );
 }
@@ -336,9 +371,21 @@ export default function App() {
   const [isManualOpen, setIsManualOpen] = useState(false);
 
   useEffect(() => {
-    checkAuth().then(res => {
+    checkAuth().then(async (res) => {
       setAuthState({ loaded: true, user: res });
+      try {
+        const profRes = await getProfile();
+        if (profRes.profile) {
+          setProfile(profRes.profile);
+          localStorage.setItem('cookai_profile', JSON.stringify(profRes.profile));
+        }
+      } catch {
+        // Profile may not exist yet
+      }
     }).catch(() => {
+      localStorage.removeItem('cookai_profile');
+      localStorage.removeItem('cookai_ingredients');
+      setProfile(null);
       setAuthState({ loaded: true, user: null });
     });
   }, []);
@@ -364,7 +411,7 @@ export default function App() {
             <Route path="/about" element={<AboutPage onGetStarted={() => navigate('/app')} />} />
             <Route path="/recipes" element={<RecipesBrowsePage onGetStarted={() => navigate('/app')} />} />
             <Route path="/recipes/:recipeId" element={<RecipeDetailRoute />} />
-            <Route path="/app" element={<AppFlow profile={profile} onProfileChange={setProfile} />} />
+            <Route path="/app" element={<AppFlow profile={profile} onProfileChange={setProfile} authState={authState} />} />
             <Route path="*" element={<LandingPage onGetStarted={() => navigate('/app')} />} />
           </Routes>
         </Suspense>
